@@ -1,0 +1,81 @@
+name: Build YouTube Music Extension
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Echo-YTM
+        uses: actions/checkout@v4
+        with:
+          path: ext
+
+      - name: Checkout Echo SDK (compose branch)
+        uses: actions/checkout@v4
+        with:
+          repository: brahmkshatriya/echo
+          ref: compose
+          fetch-depth: 1
+          path: echo-sdk
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install Rust toolchain (for wasm-type-pruner)
+        run: |
+          if ! command -v cargo >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+
+      - name: Publish Echo Gradle plugin to mavenLocal
+        working-directory: echo-sdk
+        run: ./gradlew -p gradle-plugin publishToMavenLocal --no-daemon
+
+      - name: Publish Echo lib & test to mavenLocal
+        working-directory: echo-sdk
+        run: |
+          ./gradlew \
+            :lib:publishKotlinMultiplatformPublicationToMavenLocal \
+            :lib:publishJvmPublicationToMavenLocal \
+            :lib:publishWasmWasiPublicationToMavenLocal \
+            :test:publishKotlinMultiplatformPublicationToMavenLocal \
+            :test:publishJvmPublicationToMavenLocal \
+            :test:publishWasmWasiPublicationToMavenLocal \
+            --no-daemon
+
+      - name: Build ytm .ewasm package
+        run: ./echo-sdk/gradlew -p ext echoPackage --no-daemon
+
+      - name: Upload .ewasm artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ytm-ewasm
+          path: |
+            ext/build/echo/*.ewasm
+            ext/build/echo/manifest.json
+
+      - name: Create or update GitHub Release (on tag push)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: YouTube Music ${{ github.ref_name }}
+          files: ext/build/echo/*.ewasm
+          generate_release_notes: true
