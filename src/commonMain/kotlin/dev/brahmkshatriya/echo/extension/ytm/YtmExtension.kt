@@ -306,11 +306,7 @@ val ytmExtension = extension {
             val mime = streamable.extras["mime"] ?: streamable.mimeType
             if (!cachedUrl.isNullOrBlank()) {
                 return@stream cachedUrl.toStreamMedia(
-                    headers = mapOf(
-                        "User-Agent" to cachedUa,
-                        "Origin" to YtmClients.ORIGIN,
-                        "Referer" to YtmClients.REFERER,
-                    ),
+                    headers = mapOf("User-Agent" to cachedUa),
                     format = StreamMedia.Http.Format.Auto,
                     mimeType = mime,
                 )
@@ -321,11 +317,7 @@ val ytmExtension = extension {
                 ?: resolved.audioFormats.firstOrNull()
                 ?: throw EchoError.Custom("no_stream", "Stream unavailable for ${track.id}").asException()
             chosen.url.toStreamMedia(
-                headers = mapOf(
-                    "User-Agent" to chosen.userAgent,
-                    "Origin" to YtmClients.ORIGIN,
-                    "Referer" to YtmClients.REFERER,
-                ),
+                headers = mapOf("User-Agent" to chosen.userAgent),
                 format = StreamMedia.Http.Format.Auto,
                 mimeType = chosen.mimeType,
             )

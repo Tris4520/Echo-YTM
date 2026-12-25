@@ -4,7 +4,7 @@ plugins {
 }
 
 group = "dev.brahmkshatriya.echo.extension"
-version = "1.1.0"
+version = "1.1.1"
 
 kotlin {
     jvmToolchain(21)
@@ -12,8 +12,8 @@ kotlin {
 
 echoExtensionRepo {
     packageId = "dev.brahmkshatriya.echo.extension.ytm"
-    version = "1.1.0"
-    versionCode = 110
+    version = "1.1.1"
+    versionCode = 111
     minEchoVersion = "0.0.1"
     license = "GPL-3.0"
     repoUrl = "https://github.com/Tris4520/Echo-YTM"
@@ -46,9 +46,11 @@ echoExtensionRepo {
             credentials()
             webView(
                 "music.youtube.com",
-                "accounts.google.com",
+                "youtube.com",
                 "*.youtube.com",
+                "google.com",
                 "*.google.com",
+                "accounts.google.com",
             )
         }
     }
