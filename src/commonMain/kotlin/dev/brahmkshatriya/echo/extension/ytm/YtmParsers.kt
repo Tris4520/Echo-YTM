@@ -1,11 +1,13 @@
 package dev.brahmkshatriya.echo.extension.ytm
 
+import dev.brahmkshatriya.echo.models.Account
 import dev.brahmkshatriya.echo.models.Album
 import dev.brahmkshatriya.echo.models.Artist
 import dev.brahmkshatriya.echo.models.FeedPage
 import dev.brahmkshatriya.echo.models.FeedRef
 import dev.brahmkshatriya.echo.models.ImageSource
 import dev.brahmkshatriya.echo.models.ItemAction
+import dev.brahmkshatriya.echo.models.Lyrics
 import dev.brahmkshatriya.echo.models.MediaItem
 import dev.brahmkshatriya.echo.models.PartialDate
 import dev.brahmkshatriya.echo.models.Playlist
@@ -673,6 +675,57 @@ internal object YtmParsers {
             val shelf = secEl.asObj()?.obj("musicDescriptionShelfRenderer") ?: continue
             val text = extractText(shelf.obj("description"))
             if (!text.isNullOrBlank()) return text
+        }
+        return null
+    }
+
+    fun extractSyncedLyrics(browseRoot: JsonObject): Lyrics.Line? {
+        val model = findObjectByKey(browseRoot, "timedLyricsModel") ?: return null
+        val data = model.obj("lyricsData")?.arr("timedLyricsData") ?: return null
+        val lines = data.mapNotNull { el ->
+            val obj = el.asObj() ?: return@mapNotNull null
+            val text = obj.str("lyricLine") ?: return@mapNotNull null
+            val cue = obj.obj("cueRange") ?: return@mapNotNull null
+            val startMs = cue.lng("startTimeMilliseconds") ?: return@mapNotNull null
+            val endMs = cue.lng("endTimeMilliseconds") ?: return@mapNotNull null
+            Lyrics.LineLyric(
+                startMs = startMs,
+                endMs = endMs.coerceAtLeast(startMs),
+                text = text,
+            )
+        }
+        return if (lines.isNotEmpty()) Lyrics.Line(lines) else null
+    }
+
+    fun parseAccountMenu(root: JsonObject): Account? {
+        val header = findObjectByKey(root, "activeAccountHeaderRenderer") ?: return null
+        val name = extractText(header.obj("accountName")) ?: return null
+        val handle = extractText(header.obj("channelHandle"))
+        val email = extractText(header.obj("email"))
+        val avatar = extractBestThumbnail(header.obj("accountPhoto"))
+        val id = handle ?: email ?: name
+        return Account(
+            id = id,
+            name = name,
+            avatar = avatar,
+            subtitle = handle ?: email,
+        )
+    }
+
+    private fun findObjectByKey(element: kotlinx.serialization.json.JsonElement, targetKey: String): JsonObject? {
+        when (element) {
+            is JsonObject -> {
+                element[targetKey]?.asObj()?.let { return it }
+                for (value in element.values) {
+                    findObjectByKey(value, targetKey)?.let { return it }
+                }
+            }
+            is JsonArray -> {
+                for (item in element) {
+                    findObjectByKey(item, targetKey)?.let { return it }
+                }
+            }
+            else -> {}
         }
         return null
     }

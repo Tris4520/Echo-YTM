@@ -17,6 +17,8 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
+import kotlin.time.Clock
+import kotlin.time.ExperimentalTime
 
 internal data class YtmClientProfile(
     val clientName: String,
@@ -28,7 +30,9 @@ internal data class YtmClientProfile(
     val deviceMake: String? = null,
     val deviceModel: String? = null,
     val androidSdkVersion: String? = null,
+    val platform: String? = null,
     val includeUserAgentInContext: Boolean = false,
+    val loginSupported: Boolean = false,
 )
 
 internal object YtmClients {
@@ -43,6 +47,20 @@ internal object YtmClients {
         clientVersion = "1.20260707.12.00",
         clientId = "67",
         userAgent = USER_AGENT_WEB,
+        loginSupported = true,
+    )
+
+    // Only the iOS Music client receives time-synced lyrics (timedLyricsModel)
+    val IOS_MUSIC = YtmClientProfile(
+        clientName = "IOS_MUSIC",
+        clientVersion = "7.27.0",
+        clientId = "26",
+        userAgent = "com.google.ios.youtubemusic/7.27.0 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X;)",
+        osName = "iPhone",
+        osVersion = "18.1.0.22B83",
+        deviceMake = "Apple",
+        deviceModel = "iPhone16,2",
+        platform = "MOBILE",
     )
 
     val VISIONOS = YtmClientProfile(
@@ -100,8 +118,41 @@ internal class InnerTubeClient(
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     var visitorData: String? = null
+    var cookie: String? = null
+        set(value) {
+            field = value?.trim()?.takeIf { it.isNotBlank() }
+            sapisid = resolveSapisid(field)
+        }
+    private var sapisid: String? = null
+    var authUser: String = "0"
     var gl: String = "US"
     var hl: String = "en"
+
+    val isAuthenticated: Boolean
+        get() = !cookie.isNullOrBlank() && !sapisid.isNullOrBlank()
+
+    private fun resolveSapisid(rawCookie: String?): String? {
+        if (rawCookie.isNullOrBlank()) return null
+        val map = linkedMapOf<String, String>()
+        for (part in rawCookie.split(";")) {
+            val idx = part.indexOf('=')
+            if (idx <= 0) continue
+            val k = part.substring(0, idx).trim()
+            val v = part.substring(idx + 1).trim()
+            if (k.isNotEmpty() && v.isNotEmpty()) map[k] = v
+        }
+        return map["SAPISID"]?.takeIf { it.isNotBlank() }
+            ?: map["__Secure-3PAPISID"]?.takeIf { it.isNotBlank() }
+            ?: map["__Secure-1PAPISID"]?.takeIf { it.isNotBlank() }
+    }
+
+    @OptIn(ExperimentalTime::class)
+    private fun sapisidAuthHeader(origin: String): String? {
+        val sap = sapisid ?: return null
+        val ts = Clock.System.now().epochSeconds
+        val hash = Sha1.hex("$ts $sap $origin")
+        return "SAPISIDHASH ${ts}_$hash"
+    }
 
     private fun buildContext(profile: YtmClientProfile): JsonObject = buildJsonObject {
         putJsonObject("client") {
@@ -115,6 +166,7 @@ internal class InnerTubeClient(
             profile.deviceMake?.let { put("deviceMake", it) }
             profile.deviceModel?.let { put("deviceModel", it) }
             profile.androidSdkVersion?.let { put("androidSdkVersion", it) }
+            profile.platform?.let { put("platform", it) }
             visitorData?.takeIf { it.isNotBlank() }?.let { put("visitorData", it) }
         }
     }
@@ -144,6 +196,14 @@ internal class InnerTubeClient(
             header("Referer", YtmClients.REFERER)
             header("X-YouTube-Client-Name", profile.clientId)
             header("X-YouTube-Client-Version", profile.clientVersion)
+            if (profile.loginSupported && !cookie.isNullOrBlank()) {
+                header("Cookie", cookie!!)
+                header("X-Origin", YtmClients.ORIGIN)
+                header("X-Goog-AuthUser", authUser)
+                sapisidAuthHeader(YtmClients.ORIGIN)?.let {
+                    header("Authorization", it)
+                }
+            }
             visitorData?.takeIf { it.isNotBlank() }?.let {
                 header("X-Goog-Visitor-Id", it)
             }
@@ -163,14 +223,24 @@ internal class InnerTubeClient(
         browseId: String? = null,
         params: String? = null,
         continuation: String? = null,
+        profile: YtmClientProfile = YtmClients.WEB_REMIX,
     ): JsonObject {
         val body = buildJsonObject {
-            put("context", buildContext(YtmClients.WEB_REMIX))
+            put("context", buildContext(profile))
             if (!browseId.isNullOrBlank()) put("browseId", browseId)
             if (!params.isNullOrBlank()) put("params", params)
             if (!continuation.isNullOrBlank()) put("continuation", continuation)
         }
-        return post("browse", body, ctoken = continuation)
+        return post("browse", body, profile = profile, ctoken = continuation)
+    }
+
+    suspend fun accountMenu(): JsonObject {
+        val body = buildJsonObject {
+            put("context", buildContext(YtmClients.WEB_REMIX))
+            put("deviceTheme", "DEVICE_THEME_SELECTED")
+            put("userInterfaceTheme", "USER_INTERFACE_THEME_DARK")
+        }
+        return post("account/account_menu", body, profile = YtmClients.WEB_REMIX)
     }
 
     suspend fun search(

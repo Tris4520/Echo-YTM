@@ -2,13 +2,17 @@ package dev.brahmkshatriya.echo.extension.ytm
 
 import dev.brahmkshatriya.echo.Extension
 import dev.brahmkshatriya.echo.dsl.extension
+import dev.brahmkshatriya.echo.models.Account
+import dev.brahmkshatriya.echo.models.AuthResult
 import dev.brahmkshatriya.echo.models.DeepLinkTarget
 import dev.brahmkshatriya.echo.models.EchoError
+import dev.brahmkshatriya.echo.models.FormField
 import dev.brahmkshatriya.echo.models.Lyrics
 import dev.brahmkshatriya.echo.models.StandardFeedItem
 import dev.brahmkshatriya.echo.models.StreamMedia
 import dev.brahmkshatriya.echo.models.Streamable
 import dev.brahmkshatriya.echo.models.Tab
+import dev.brahmkshatriya.echo.models.WebProfile
 import dev.brahmkshatriya.echo.models.album
 import dev.brahmkshatriya.echo.models.artist
 import dev.brahmkshatriya.echo.models.asException
@@ -29,9 +33,98 @@ private object YtmSearchParams {
 @Extension("ytm")
 val ytmExtension = extension {
     val api = InnerTubeClient(http)
+    val creds = credentials
 
     onStart {
-        log.info("YouTube Music extension started (${info.version})")
+        val savedCookie = runCatching { credentials.get("ytm_cookie") }.getOrNull()
+        if (!savedCookie.isNullOrBlank()) {
+            api.cookie = savedCookie
+            log.info("YouTube Music extension started (${info.version}) [signed in=${api.isAuthenticated}]")
+        } else {
+            log.info("YouTube Music extension started (${info.version}) [guest]")
+        }
+    }
+
+    auth {
+        onAccountChanged { account ->
+            if (account == null) {
+                api.cookie = null
+                runCatching { creds.remove("ytm_cookie") }
+            } else {
+                val saved = runCatching { creds.get("ytm_cookie") }.getOrNull()
+                if (!saved.isNullOrBlank()) api.cookie = saved
+            }
+        }
+
+        webLogin(
+            id = "google",
+            label = "Sign in with Google",
+            initialUrl = "https://accounts.google.com/ServiceLogin?continue=https://music.youtube.com",
+        ) {
+            profile = WebProfile.Persistent("ytm-session")
+            stopUrlPattern = "^https://music\\.youtube\\.com(/|\\?|$)"
+            captureCookieUrls = listOf(
+                "https://music.youtube.com",
+                "https://www.youtube.com",
+                "https://youtube.com",
+            )
+            onComplete { result ->
+                val merged = linkedMapOf<String, String>()
+                for (cookieList in result.cookies.values) {
+                    for (c in cookieList) {
+                        if (c.name.isNotBlank() && c.value.isNotBlank()) {
+                            merged[c.name] = c.value
+                        }
+                    }
+                }
+                val cookieHeader = merged.entries.joinToString("; ") { "${it.key}=${it.value}" }
+                if (cookieHeader.isBlank()) {
+                    throw EchoError.LoginRequired.asException("No YouTube Music cookies captured")
+                }
+                api.cookie = cookieHeader
+                if (!api.isAuthenticated) {
+                    api.cookie = null
+                    throw EchoError.LoginRequired.asException(
+                        "Missing SAPISID cookie; finish signing in to music.youtube.com",
+                    )
+                }
+                runCatching { creds.put("ytm_cookie", cookieHeader) }
+                val account = runCatching {
+                    YtmParsers.parseAccountMenu(api.accountMenu())
+                }.getOrNull() ?: Account(id = "ytm_user", name = "YouTube Music")
+                AuthResult(account, secrets = mapOf("ytm_cookie" to cookieHeader))
+            }
+        }
+
+        formLogin(
+            id = "cookie",
+            label = "Sign in with Cookie",
+        ) {
+            field(
+                key = "cookie",
+                label = "music.youtube.com Cookie header",
+                type = FormField.FieldType.Multiline,
+                hint = "SAPISID=...; __Secure-3PAPISID=...; SID=...",
+            )
+            onSubmit { values ->
+                val raw = values["cookie"]?.trim().orEmpty()
+                if (raw.isBlank()) {
+                    throw EchoError.LoginRequired.asException("Cookie header cannot be empty")
+                }
+                api.cookie = raw
+                if (!api.isAuthenticated) {
+                    api.cookie = null
+                    throw EchoError.LoginRequired.asException(
+                        "Cookie header must include SAPISID (or __Secure-3PAPISID)",
+                    )
+                }
+                runCatching { creds.put("ytm_cookie", raw) }
+                val account = runCatching {
+                    YtmParsers.parseAccountMenu(api.accountMenu())
+                }.getOrNull() ?: Account(id = "ytm_user", name = "YouTube Music")
+                AuthResult(account, secrets = mapOf("ytm_cookie" to raw))
+            }
+        }
     }
 
     home {
@@ -45,6 +138,29 @@ val ytmExtension = extension {
                     api.browse(browseId = browseId, params = params)
                 }
                 YtmParsers.parseHomePage(root, isFirstPage = tab == null && cursor == null)
+            }
+        }
+    }
+
+    library {
+        feed {
+            tabs(
+                Tab("playlists", "Playlists", mapOf("browseId" to "FEmusic_liked_playlists")),
+                Tab("songs", "Liked Songs", mapOf("browseId" to "FEmusic_liked_videos")),
+                Tab("albums", "Albums", mapOf("browseId" to "FEmusic_liked_albums")),
+                Tab("artists", "Artists", mapOf("browseId" to "FEmusic_library_corpus_track_artists")),
+            )
+            page { tab, cursor ->
+                if (!api.isAuthenticated) {
+                    throw EchoError.LoginRequired.asException("Sign in to view your YouTube Music library")
+                }
+                val browseId = tab?.extras?.get("browseId") ?: "FEmusic_liked_playlists"
+                val root = if (cursor != null) {
+                    api.browse(continuation = cursor)
+                } else {
+                    api.browse(browseId = browseId)
+                }
+                YtmParsers.parseHomePage(root, isFirstPage = false)
             }
         }
     }
@@ -326,6 +442,14 @@ val ytmExtension = extension {
             ).toFeedPage()
         }
         load { lyr ->
+            // Only IOS_MUSIC returns time-synced lyrics (timedLyricsModel); fall back to plain WEB_REMIX lyrics.
+            val synced = runCatching {
+                val iosRoot = api.browse(browseId = lyr.id, profile = YtmClients.IOS_MUSIC)
+                YtmParsers.extractSyncedLyrics(iosRoot)
+            }.getOrNull()
+            if (synced != null) {
+                return@load lyr.copy(subtitle = "YouTube Music (Synced)", content = synced)
+            }
             val browseRoot = api.browse(browseId = lyr.id)
             val text = YtmParsers.extractLyricsText(browseRoot)
                 ?: return@load lyr

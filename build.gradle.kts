@@ -4,7 +4,7 @@ plugins {
 }
 
 group = "dev.brahmkshatriya.echo.extension"
-version = "1.0.0"
+version = "1.1.0"
 
 kotlin {
     jvmToolchain(21)
@@ -12,8 +12,8 @@ kotlin {
 
 echoExtensionRepo {
     packageId = "dev.brahmkshatriya.echo.extension.ytm"
-    version = "1.0.0"
-    versionCode = 100
+    version = "1.1.0"
+    versionCode = 110
     minEchoVersion = "0.0.1"
     license = "GPL-3.0"
     repoUrl = "https://github.com/Tris4520/Echo-YTM"
